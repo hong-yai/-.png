@@ -75,7 +75,7 @@ const WORKLET = `class P extends AudioWorkletProcessor { process(i) { if (i[0][0
 const stopMic = () => { mic && mic.getTracks().forEach(t => t.stop()); inCtx && inCtx.close().catch(() => {}); mic = inCtx = null; };
 // 麥克風權限問不到時，用看得懂的話說明怎麼辦
 const micHelp = err => /dismiss/i.test(err.message) ? '麥克風權限視窗被擋住了：關掉浮動視窗、聊天泡泡、螢幕錄影或護眼濾鏡，用 Chrome 直接開這頁再試'
-  : err.name === 'NotAllowedError' ? '麥克風被拒絕了：點網址列左邊的圖示 → 權限 → 麥克風改成允許'
+  : err.name === 'NotAllowedError' ? '麥克風被拒絕了：Chrome「⋮ → 設定 → 網站設定 → 麥克風」把這個網站改成允許'
   : '麥克風打不開：' + err.message;
 async function startMic(id) {
   inCtx = new AudioContext({ sampleRate: 16000 });
@@ -86,7 +86,7 @@ async function startMic(id) {
   inCtx.createMediaStreamSource(mic).connect(node).connect(sink).connect(inCtx.destination);
   let buf = [];
   node.port.onmessage = ({ data }) => {
-    if (muted || !ws || ws.readyState !== 1) return;
+    if (muted || !ws || !ws.ready || ws.readyState !== 1) return;   // 接通（setupComplete）後才送聲音
     buf.push(...data);
     if (buf.length < 1600) return;
     const pcm = new Int16Array(buf.length);
@@ -143,7 +143,7 @@ function connect(id) {
 }
 
 async function ready(id, sock) {
-  retry = 0;
+  retry = 0; sock.ready = true;
   if (inCtx) return setStatus('通話中…直接說話就好');   // 接續通話：麥克風本來就開著
   try { await startMic(id); } catch (err) { return alive(id) && hangup('麥克風打不開：' + err.message); }
   if (!alive(id)) return;
