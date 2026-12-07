@@ -73,9 +73,11 @@ const flush = () => {   // 一來一往講完，把這段逐字稿收起來
 // ---------- 麥克風 → 16kHz 16-bit PCM，每 0.1 秒送一包 ----------
 const WORKLET = `class P extends AudioWorkletProcessor { process(i) { if (i[0][0]) this.port.postMessage(i[0][0].slice(0)); return true; } } registerProcessor('p', P);`;
 const stopMic = () => { mic && mic.getTracks().forEach(t => t.stop()); inCtx && inCtx.close().catch(() => {}); mic = inCtx = null; };
+// 麥克風權限問不到時，用看得懂的話說明怎麼辦
+const micHelp = err => /dismiss/i.test(err.message) ? '麥克風權限視窗被擋住了：關掉浮動視窗、聊天泡泡、螢幕錄影或護眼濾鏡，用 Chrome 直接開這頁再試'
+  : err.name === 'NotAllowedError' ? '麥克風被拒絕了：點網址列左邊的圖示 → 權限 → 麥克風改成允許'
+  : '麥克風打不開：' + err.message;
 async function startMic(id) {
-  mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
-  if (!alive(id)) return stopMic();
   inCtx = new AudioContext({ sampleRate: 16000 });
   await inCtx.audioWorklet.addModule(URL.createObjectURL(new Blob([WORKLET], { type: 'application/javascript' })));
   if (!alive(id)) return stopMic();
@@ -142,7 +144,7 @@ function connect(id) {
 
 async function ready(id, sock) {
   retry = 0;
-  if (mic) return setStatus('通話中…直接說話就好');   // 接續通話：麥克風本來就開著
+  if (inCtx) return setStatus('通話中…直接說話就好');   // 接續通話：麥克風本來就開著
   try { await startMic(id); } catch (err) { return alive(id) && hangup('麥克風打不開：' + err.message); }
   if (!alive(id)) return;
   setStatus('通話中…直接說話就好'); show('listen');
@@ -155,6 +157,11 @@ async function call() {
   handle = null; retry = 0; lines = []; cur = { me: '', mm: '' }; say();
   $('call').classList.add('on'); setStatus('撥號中…'); show('idle');
   outCtx = new AudioContext();          // 要在按鈕點擊時建立，瀏覽器才允許播放聲音
+  // 先拿麥克風權限再撥號：權限視窗不會跟一分鐘的通行證時限搶時間
+  try { mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } }); }
+  catch (err) { return alive(id) && hangup(micHelp(err)); }
+  if (!alive(id)) return stopMic();
+  setStatus('撥號中…');
   try {
     info = await api('call');
     if (!alive(id)) return;
