@@ -12,6 +12,7 @@
   #face.talk { animation: bob .5s ease-in-out infinite alternate; filter: drop-shadow(0 0 18px rgba(201,168,255,.7)); }
   @keyframes bob { to { transform: translateY(-6px) scale(1.03); } }
   h1 { margin: 0; font-size: 22px; } #status { color: #9d9bc4; min-height: 1.4em; }
+  select { padding: 6px 10px; border-radius: 99px; border: 1px solid #555; background: #1b1840; color: #e8e6ff; font-size: 14px; }
   #log { width: min(90vw, 480px); max-height: 22vh; overflow-y: auto; font-size: 13px; color: #c9c6ef; text-align: left; white-space: pre-wrap; }
   .btns { display: flex; gap: 22px; }
   button { width: 72px; height: 72px; border-radius: 50%; border: none; font-size: 30px; cursor: pointer; color: #fff; }
@@ -26,6 +27,10 @@
 <h1>夢夢</h1>
 <div id="status">按下綠色按鈕打給夢夢</div>
 <div class="btns"><button id="mute" title="靜音">🎙️</button><button id="call" title="撥打／掛斷">📞</button></div>
+<select id="voice" title="夢夢的聲音">
+  <option value="">聲音：預設</option><option>Leda</option><option>Laomedeia</option><option>Aoede</option>
+  <option>Zephyr</option><option>Autonoe</option><option>Callirrhoe</option><option>Sulafat</option>
+</select>
 <div id="log"></div>
 <form id="setup" hidden>
   <div>第一次使用：貼上夢夢的「LINE 部署網址」和「暗號」（只存在這台裝置）</div>
@@ -51,6 +56,9 @@ $('setup').onsubmit = e => {
   localStorage.setItem('mm', JSON.stringify(cfg));
   $('setup').hidden = true; $('call').disabled = false;
 };
+// 聲音選單：試聽用，選擇存在這台裝置；空白就用後端設定的聲音
+$('voice').value = localStorage.getItem('voice') || '';
+$('voice').onchange = () => localStorage.setItem('voice', $('voice').value);
 const api = (action, body) => {
   const u = new URL(cfg.url);
   u.searchParams.set('action', action); u.searchParams.set('key', cfg.key);
@@ -102,7 +110,8 @@ function play(data, mime) {
   for (let i = 0; i < n; i++) { const v = bin.charCodeAt(2 * i) | bin.charCodeAt(2 * i + 1) << 8; f[i] = (v > 32767 ? v - 65536 : v) / 32768; }
   const buf = outCtx.createBuffer(1, n, rate), src = outCtx.createBufferSource();
   buf.copyToChannel(f, 0); src.buffer = buf; src.connect(outCtx.destination);
-  playAt = Math.max(playAt, outCtx.currentTime); src.start(playAt); playAt += buf.duration;
+  if (playAt < outCtx.currentTime) playAt = outCtx.currentTime + 0.15;   // 剛開口或網路慢了一下：先存 0.15 秒再播，聲音才連貫
+  src.start(playAt); playAt += buf.duration;
   playing.push(src); show('talk', true);
   src.onended = () => { playing = playing.filter(s => s !== src); if (!playing.length && live()) show('listen'); };
 }
@@ -114,7 +123,7 @@ function connect(id) {
   sock.binaryType = 'arraybuffer';
   sock.onopen = () => sock.send(JSON.stringify({ setup: {
     model: 'models/' + info.model,
-    generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: info.voice } } } },
+    generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: $('voice').value || info.voice } } } },
     systemInstruction: { parts: [{ text: info.prompt }] },
     inputAudioTranscription: {}, outputAudioTranscription: {},
     contextWindowCompression: { slidingWindow: {} },
@@ -153,7 +162,7 @@ async function ready(id, sock) {
 
 async function call() {
   const id = ++callId;
-  muted = false; $('mute').textContent = '🎙️'; $('mute').style.display = 'block';
+  muted = false; $('mute').textContent = '🎙️'; $('mute').style.display = 'block'; $('voice').hidden = true;
   handle = null; retry = 0; lines = []; cur = { me: '', mm: '' }; say();
   $('call').classList.add('on'); setStatus('撥號中…'); show('idle');
   outCtx = new AudioContext();          // 要在按鈕點擊時建立，瀏覽器才允許播放聲音
@@ -175,7 +184,7 @@ async function call() {
 async function hangup(why) {
   if (!live()) return;
   callId++;                             // 讓還在跑的步驟全部收手
-  $('call').classList.remove('on'); $('mute').style.display = 'none';
+  $('call').classList.remove('on'); $('mute').style.display = 'none'; $('voice').hidden = false;
   try { ws && ws.close(); } catch (_) {}
   stopMic(); stopPlaying(); outCtx && outCtx.close().catch(() => {});
   wl && wl.release().catch(() => {}); wl = null;
