@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW"><head>
+<meta charset="utf-8">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="theme-color" content="#ffffff">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="夢夢">
+<script>if ('serviceWorker' in navigator) { var __hadSW = !!navigator.serviceWorker.controller;
+navigator.serviceWorker.addEventListener('controllerchange', function () { if (__hadSW && !window.__swReloaded) { window.__swReloaded = true; location.reload(); } });
+window.addEventListener('load', function () { navigator.serviceWorker.register('sw.js').catch(function () {}); }); }</script>
+<script src="offline-files/build-info.js"></script>
+<script src="offline-files/save-state.js"></script>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>打給夢夢</title>
+<link rel="icon" href="jhy-logo.png">
+<style>
+  body { margin: 0; height: 100vh; height: 100dvh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px;
+         color: #e8e6ff; font-family: "Noto Sans TC", "Microsoft JhengHei", system-ui, sans-serif; text-align: center;
+         background: radial-gradient(ellipse at top, #2b2466 0%, #120f2e 55%, #07061a 100%); }
+  #face { width: min(60vw, 280px); aspect-ratio: 1; object-fit: contain; transition: transform .2s; }
+  #face.talk { animation: bob .5s ease-in-out infinite alternate; filter: drop-shadow(0 0 18px rgba(201,168,255,.7)); }
+  @keyframes bob { to { transform: translateY(-6px) scale(1.03); } }
+  h1 { margin: 0; font-size: 22px; } #status { color: #9d9bc4; min-height: 1.4em; }
+  select { padding: 6px 10px; border-radius: 99px; border: 1px solid #555; background: #1b1840; color: #e8e6ff; font-size: 14px; }
+  #log { width: min(90vw, 480px); max-height: 22vh; overflow-y: auto; font-size: 13px; color: #c9c6ef; text-align: left; white-space: pre-wrap; }
+  .btns { display: flex; gap: 22px; }
+  button { width: 72px; height: 72px; border-radius: 50%; border: none; font-size: 30px; cursor: pointer; color: #fff; }
+  #call { background: #2ecc71; } #call.on { background: #e74c3c; } #mute { background: rgba(255,255,255,.12); display: none; }
+  form { display: flex; flex-direction: column; gap: 10px; width: min(90vw, 420px); }
+  input { padding: 10px; border-radius: 10px; border: 1px solid #555; background: #1b1840; color: #fff; font-size: 15px; }
+  form[hidden] { display: none; }
+  form button { width: auto; height: auto; border-radius: 10px; padding: 10px; font-size: 16px; background: #7b6cff; }
+</style></head>
+<body>
+<img id="face" src="mengmeng/hi.png" alt="夢夢">
+<h1>夢夢</h1>
+<div id="status">按下綠色按鈕打給夢夢</div>
+<div class="btns"><button id="mute" title="靜音">🎙️</button><button id="call" title="撥打／掛斷">📞</button></div>
+<select id="voice" title="夢夢的聲音">
+  <option value="">Laomedeia 活潑（預設）</option><option value="zh-cn-techagent-1">中文母語 23 歲（上海腔）</option><option value="Leda">Leda 年輕</option><option value="Aoede">Aoede 輕快</option><option value="Zephyr">Zephyr 明亮</option><option value="Autonoe">Autonoe 明亮</option><option value="Callirrhoe">Callirrhoe 隨和</option><option value="Sulafat">Sulafat 溫暖</option><option value="Kore">Kore 堅定</option><option value="Despina">Despina 柔順</option><option value="Erinome">Erinome 清晰</option><option value="Achernar">Achernar 輕柔</option><option value="Pulcherrima">Pulcherrima 直率</option><option value="Vindemiatrix">Vindemiatrix 溫柔</option><option value="Gacrux">Gacrux 成熟</option>
+</select>
+<div id="log"></div>
+<form id="setup" hidden>
+  <div>第一次使用：貼上夢夢的「LINE 部署網址」和「暗號」（只存在這台裝置）</div>
+  <input id="u" placeholder="https://script.google.com/macros/s/……/exec" required>
+  <input id="k" placeholder="暗號（LINE_KEY；網址裡已經有 ?key= 就不用填）">
+  <button>儲存</button>
+</form>
+
+<script>
+const $ = id => document.getElementById(id), face = $('face'), setStatus = s => $('status').textContent = s;
+const FACES = { idle: 'hi', talk: 'happy', listen: 'thinking', end: 'goodnight', error: 'sad' };
+const show = (k, talking) => { face.src = `mengmeng/${FACES[k]}.png`; face.classList.toggle('talk', !!talking); };
+
+// ---------- 設定（GAS 網址＋暗號存在這台裝置） ----------
+let cfg = JSON.parse(localStorage.getItem('mm') || 'null');
+if (!cfg) { $('setup').hidden = false; $('call').disabled = true; }
+$('setup').onsubmit = e => {
+  e.preventDefault();
+  const u = new URL($('u').value.trim());
+  const key = $('k').value.trim() || u.searchParams.get('key');   // 貼到帶 ?key= 的 Webhook 網址也沒關係
+  if (!key) return setStatus('還少了暗號（LINE_KEY）');
+  cfg = { url: u.origin + u.pathname, key };
+  localStorage.setItem('mm', JSON.stringify(cfg));
+  $('setup').hidden = true; $('call').disabled = false;
+};
+// 聲音選單：試聽用，選擇存在這台裝置；空白就用後端設定的聲音
+$('voice').value = localStorage.getItem('voice') || '';
+$('voice').onchange = () => localStorage.setItem('voice', $('voice').value);
+const api = (action, body) => {
+  const u = new URL(cfg.url);
+  u.searchParams.set('action', action); u.searchParams.set('key', cfg.key);
+  return fetch(u, body ? { method: 'POST', body: JSON.stringify(body) } : {}).then(r => r.json());
+};
+
+// ---------- 通話狀態 ----------
+// callId：每通電話一個代號，掛斷後還沒跑完的步驟看到代號變了就自己收手，不會留下「幽靈通話」
+let callId = 0, info, ws, handle, retry, mic, inCtx, outCtx, wl, playAt = 0, playing = [], muted = false, lines = [], cur = { me: '', mm: '' };
+const live = () => $('call').classList.contains('on');
+const alive = id => id === callId && live();
+const b64 = buf => { let s = ''; const u = new Uint8Array(buf); for (let i = 0; i < u.length; i += 8192) s += String.fromCharCode(...u.subarray(i, i + 8192)); return btoa(s); };
+const say = () => $('log').textContent = lines.slice(-6).map(([w, t]) => (w === 'me' ? '我：' : '夢夢：') + t).join('\n');
+const flush = () => {   // 一來一往講完，把這段逐字稿收起來
+  if (cur.me.trim()) lines.push(['me', cur.me.trim()]);
+  if (cur.mm.trim()) lines.push(['mm', cur.mm.trim()]);
+  cur = { me: '', mm: '' }; say();
+};
+
+// ---------- 麥克風 → 16kHz 16-bit PCM，每 0.1 秒送一包 ----------
+const WORKLET = `class P extends AudioWorkletProcessor { process(i) { if (i[0][0]) this.port.postMessage(i[0][0].slice(0)); return true; } } registerProcessor('p', P);`;
+const stopMic = () => { mic && mic.getTracks().forEach(t => t.stop()); inCtx && inCtx.close().catch(() => {}); mic = inCtx = null; };
+// 麥克風權限問不到時，用看得懂的話說明怎麼辦
+const micHelp = err => /dismiss/i.test(err.message) ? '麥克風權限視窗被擋住了：關掉浮動視窗、聊天泡泡、螢幕錄影或護眼濾鏡，用 Chrome 直接開這頁再試'
+  : err.name === 'NotAllowedError' ? '麥克風被拒絕了：Chrome「⋮ → 設定 → 網站設定 → 麥克風」把這個網站改成允許'
+  : '麥克風打不開：' + err.message;
+async function startMic(id) {
+  inCtx = new AudioContext({ sampleRate: 16000 });
+  await inCtx.audioWorklet.addModule(URL.createObjectURL(new Blob([WORKLET], { type: 'application/javascript' })));
+  if (!alive(id)) return stopMic();
+  const node = new AudioWorkletNode(inCtx, 'p'), sink = inCtx.createGain();
+  sink.gain.value = 0;
+  inCtx.createMediaStreamSource(mic).connect(node).connect(sink).connect(inCtx.destination);
+  let buf = [];
+  node.port.onmessage = ({ data }) => {
+    if (muted || !ws || !ws.ready || ws.readyState !== 1) return;   // 接通（setupComplete）後才送聲音
+    buf.push(...data);
+    if (buf.length < 1600) return;
+    const pcm = new Int16Array(buf.length);
+    buf.forEach((v, i) => pcm[i] = Math.max(-1, Math.min(1, v)) * 0x7fff);
+    buf = [];
+    ws.send(JSON.stringify({ realtimeInput: { audio: { data: b64(pcm.buffer), mimeType: 'audio/pcm;rate=16000' } } }));
+  };
+}
+
+// ---------- 夢夢的聲音：24kHz 16-bit PCM，一段段接著播 ----------
+function play(data, mime) {
+  const rate = +((mime || '').match(/rate=(\d+)/) || [, 24000])[1], bin = atob(data), n = bin.length >> 1, f = new Float32Array(n);
+  for (let i = 0; i < n; i++) { const v = bin.charCodeAt(2 * i) | bin.charCodeAt(2 * i + 1) << 8; f[i] = (v > 32767 ? v - 65536 : v) / 32768; }
+  const buf = outCtx.createBuffer(1, n, rate), src = outCtx.createBufferSource();
+  buf.copyToChannel(f, 0); src.buffer = buf; src.connect(outCtx.destination);
+  if (playAt < outCtx.currentTime) playAt = outCtx.currentTime + 0.15;   // 剛開口或網路慢了一下：先存 0.15 秒再播，聲音才連貫
+  src.start(playAt); playAt += buf.duration;
+  playing.push(src); show('talk', true);
+  src.onended = () => { playing = playing.filter(s => s !== src); if (!playing.length && live()) show('listen'); };
+}
+const stopPlaying = () => { playing.forEach(s => { try { s.stop(); } catch (_) {} }); playing = []; playAt = 0; };   // 被你打斷時立刻閉嘴
+
+// ---------- 連線（單次連線約 10 分鐘，斷了就用同一張通行證「接續通話」） ----------
+function connect(id) {
+  const sock = ws = new WebSocket('wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained?access_token=' + encodeURIComponent(info.token));
+  sock.binaryType = 'arraybuffer';
+  sock.onopen = () => sock.send(JSON.stringify({ setup: {
+    model: 'models/' + info.model,
+    generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: $('voice').value || info.voice } }, languageCode: info.lang } },
+    systemInstruction: { parts: [{ text: info.prompt }] },
+    inputAudioTranscription: {}, outputAudioTranscription: {},
+    contextWindowCompression: { slidingWindow: {} },
+    sessionResumption: handle ? { handle } : {}
+  } }));
+  sock.onmessage = e => {
+    if (!alive(id) || sock !== ws) return sock.close();
+    const m = JSON.parse(typeof e.data === 'string' ? e.data : new TextDecoder().decode(e.data));
+    if (m.setupComplete) ready(id, sock);
+    if (m.sessionResumptionUpdate?.resumable && m.sessionResumptionUpdate.newHandle) handle = m.sessionResumptionUpdate.newHandle;
+    const sc = m.serverContent;
+    if (sc) {
+      (sc.modelTurn?.parts || []).forEach(p => p.inlineData && play(p.inlineData.data, p.inlineData.mimeType));
+      if (sc.inputTranscription?.text) cur.me += sc.inputTranscription.text;
+      if (sc.outputTranscription?.text) cur.mm += sc.outputTranscription.text;
+      if (sc.interrupted) { stopPlaying(); flush(); show('listen'); }
+      if (sc.turnComplete) flush();
+    }
+    if (m.goAway) sock.close();   // 伺服器說快到上限了：主動斷開，交給 onclose 接續
+  };
+  sock.onclose = e => {
+    if (!alive(id) || sock !== ws) return;
+    if (handle && retry++ < 3) { setStatus('重新接通中…'); return connect(id); }
+    hangup(`連線中斷（${e.code} ${e.reason || ''}）`);
+  };
+}
+
+async function ready(id, sock) {
+  retry = 0; sock.ready = true;
+  if (inCtx) return setStatus('通話中…直接說話就好');   // 接續通話：麥克風本來就開著
+  try { await startMic(id); } catch (err) { return alive(id) && hangup('麥克風打不開：' + err.message); }
+  if (!alive(id)) return;
+  setStatus('通話中…直接說話就好'); show('listen');
+  sock.send(JSON.stringify({ realtimeInput: { text: '（大人打電話來了，用一句話跟他打招呼）' } }));
+}
+
+async function call() {
+  const id = ++callId;
+  muted = false; $('mute').textContent = '🎙️'; $('mute').style.display = 'block'; $('voice').hidden = true;
+  handle = null; retry = 0; lines = []; cur = { me: '', mm: '' }; say();
+  $('call').classList.add('on'); setStatus('撥號中…'); show('idle');
+  outCtx = new AudioContext();          // 要在按鈕點擊時建立，瀏覽器才允許播放聲音
+  // 先拿麥克風權限再撥號：權限視窗不會跟一分鐘的通行證時限搶時間
+  try { mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } }); }
+  catch (err) { return alive(id) && hangup(micHelp(err)); }
+  if (!alive(id)) return stopMic();
+  setStatus('撥號中…');
+  try {
+    info = await api('call');
+    if (!alive(id)) return;
+    if (info.error) throw new Error(info.error);
+    connect(id);
+    wl = await (navigator.wakeLock ? navigator.wakeLock.request('screen').catch(() => null) : null);   // 通話中不讓螢幕關掉
+    if (!alive(id) && wl) wl.release();
+  } catch (err) { if (alive(id)) hangup('打不通：' + err.message); }
+}
+
+async function hangup(why) {
+  if (!live()) return;
+  callId++;                             // 讓還在跑的步驟全部收手
+  $('call').classList.remove('on'); $('mute').style.display = 'none'; $('voice').hidden = false;
+  try { ws && ws.close(); } catch (_) {}
+  stopMic(); stopPlaying(); outCtx && outCtx.close().catch(() => {});
+  wl && wl.release().catch(() => {}); wl = null;
+  flush(); show(why ? 'error' : 'end');
+  // 逐字稿交給夢夢整理；存失敗就留在這台裝置，下次掛斷一起送
+  const all = JSON.parse(localStorage.getItem('pending') || '[]').concat(lines);
+  lines = [];
+  if (!all.length) return setStatus(why || '掛斷了');
+  localStorage.setItem('pending', JSON.stringify(all));
+  setStatus((why ? why + '\n' : '') + '夢夢整理這通電話中…');
+  try {
+    const r = await api('transcript', { lines: all });
+    if (r.error) throw new Error(r.error);
+    localStorage.removeItem('pending');
+    setStatus((why ? why + '\n' : '') + (r.saved && r.saved.length ? r.saved.join('\n') : '已存進對話紀錄 🌙'));
+  } catch (err) {
+    setStatus((why ? why + '\n' : '') + '逐字稿暫時存不進去（' + err.message + '），先留在這台裝置，下次掛斷時一起存');
+  }
+}
+
+// 直接關掉頁面時，先把逐字稿留在這台裝置
+addEventListener('pagehide', () => {
+  if (!live()) return;
+  flush();
+  localStorage.setItem('pending', JSON.stringify(JSON.parse(localStorage.getItem('pending') || '[]').concat(lines)));
+  lines = [];
+});
+
+$('call').onclick = () => live() ? hangup('') : call();
+$('mute').onclick = () => {
+  muted = !muted; $('mute').textContent = muted ? '🔇' : '🎙️';
+  if (muted && ws && ws.readyState === 1) ws.send(JSON.stringify({ realtimeInput: { audioStreamEnd: true } }));
+};
+</script>
+</body></html>
