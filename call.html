@@ -11,7 +11,7 @@
   #face { width: min(60vw, 280px); aspect-ratio: 1; object-fit: contain; transition: transform .2s; }
   #face.talk { animation: bob .5s ease-in-out infinite alternate; filter: drop-shadow(0 0 18px rgba(201,168,255,.7)); }
   @keyframes bob { to { transform: translateY(-6px) scale(1.03); } }
-  h1 { margin: 0; font-size: 22px; } #status { color: #9d9bc4; min-height: 1.4em; }
+  h1 { margin: 0; font-size: 22px; } #status { color: #9d9bc4; min-height: 1.4em; white-space: pre-line; }
   select { padding: 6px 10px; border-radius: 99px; border: 1px solid #555; background: #1b1840; color: #e8e6ff; font-size: 14px; }
   #log { width: min(90vw, 480px); max-height: 22vh; overflow-y: auto; font-size: 13px; color: #c9c6ef; text-align: left; white-space: pre-wrap; }
   .btns { display: flex; gap: 22px; }
@@ -48,14 +48,15 @@ let cfg = JSON.parse(localStorage.getItem('mm') || 'null');
 if (!cfg) { $('setup').hidden = false; $('call').disabled = true; }
 $('setup').onsubmit = e => {
   e.preventDefault();
-  const u = new URL($('u').value.trim());
+  let u; try { u = new URL($('u').value.trim()); } catch (_) {}
+  if (!u || u.hostname !== 'script.google.com') return setStatus('網址不對：要貼 LINE 部署的網址（https://script.google.com/macros/s/…/exec）');
   const key = $('k').value.trim() || u.searchParams.get('key');   // 貼到帶 ?key= 的 Webhook 網址也沒關係
   if (!key) return setStatus('還少了暗號（LINE_KEY）');
   cfg = { url: u.origin + u.pathname, key };
   localStorage.setItem('mm', JSON.stringify(cfg));
   $('setup').hidden = true; $('call').disabled = false;
 };
-// 聲音選單：試聽用，選擇存在這台裝置；空白就用後端設定的聲音
+// 聲音選單：選擇存在這台裝置；「預設」＝有 Azure 用 Azure，沒有就用內建台灣語音
 $('voice').value = localStorage.getItem('voice') || '';
 $('voice').onchange = () => localStorage.setItem('voice', $('voice').value);
 const api = (action, body) => {
@@ -66,7 +67,7 @@ const api = (action, body) => {
 
 // ---------- 通話狀態 ----------
 // callId：每通電話一個代號，掛斷後還沒跑完的步驟看到代號變了就自己收手，不會留下「幽靈通話」
-let callId = 0, tts = null, info, ws, handle, retry, mic, inCtx, outCtx, wl, playAt = 0, playing = [], muted = false, lines = [], cur = { me: '', mm: '' };
+let callId = 0, tts = null, hush = false, info, ws, handle, retry, mic, inCtx, node, outCtx, wl, sending = false, playAt = 0, playing = [], muted = false, lines = [], cur = { me: '', mm: '' };
 const live = () => $('call').classList.contains('on');
 const alive = id => id === callId && live();
 const b64 = buf => { let s = ''; const u = new Uint8Array(buf); for (let i = 0; i < u.length; i += 8192) s += String.fromCharCode(...u.subarray(i, i + 8192)); return btoa(s); };
@@ -79,21 +80,21 @@ const flush = () => {   // 一來一往講完，把這段逐字稿收起來
 
 // ---------- 麥克風 → 16kHz 16-bit PCM，每 0.1 秒送一包 ----------
 const WORKLET = `class P extends AudioWorkletProcessor { process(i) { if (i[0][0]) this.port.postMessage(i[0][0].slice(0)); return true; } } registerProcessor('p', P);`;
-const stopMic = () => { mic && mic.getTracks().forEach(t => t.stop()); inCtx && inCtx.close().catch(() => {}); mic = inCtx = null; };
+const stopMic = () => { mic && mic.getTracks().forEach(t => t.stop()); inCtx && inCtx.close().catch(() => {}); mic = inCtx = node = null; };
 // 麥克風權限問不到時，用看得懂的話說明怎麼辦
 const micHelp = err => /dismiss/i.test(err.message) ? '麥克風權限視窗被擋住了：關掉浮動視窗、聊天泡泡、螢幕錄影或護眼濾鏡，用 Chrome 直接開這頁再試'
   : err.name === 'NotAllowedError' ? '麥克風被拒絕了：Chrome「⋮ → 設定 → 網站設定 → 麥克風」把這個網站改成允許'
   : '麥克風打不開：' + err.message;
 async function startMic(id) {
-  inCtx = new AudioContext({ sampleRate: 16000 });
   await inCtx.audioWorklet.addModule(URL.createObjectURL(new Blob([WORKLET], { type: 'application/javascript' })));
   if (!alive(id)) return stopMic();
-  const node = new AudioWorkletNode(inCtx, 'p'), sink = inCtx.createGain();
+  node = new AudioWorkletNode(inCtx, 'p'); const sink = inCtx.createGain();
   sink.gain.value = 0;
   inCtx.createMediaStreamSource(mic).connect(node).connect(sink).connect(inCtx.destination);
   let buf = [];
   node.port.onmessage = ({ data }) => {
     if (muted || !ws || !ws.ready || ws.readyState !== 1) return;   // 接通（setupComplete）後才送聲音
+    if (tts && tts.local && speechSynthesis.speaking) return;      // 內建語音的聲音消不掉回音：夢夢講話時先不聽，免得她聽到自己（要插話就點她的臉）
     buf.push(...data);
     if (buf.length < 1600) return;
     const pcm = new Int16Array(buf.length);
@@ -121,19 +122,33 @@ const stopPlaying = () => { playing.forEach(s => { try { s.stop(); } catch (_) {
 // ---------- 台灣聲音（選用，Azure）：Gemini 照樣聽你說話、想回答，但它的聲音不播，改把它說的話一句句交給 Azure 台灣女聲念 ----------
 const SDK = 'https://cdn.jsdelivr.net/npm/microsoft-cognitiveservices-speech-sdk@1.53.0/distrib/browser/microsoft.cognitiveservices.speech.sdk.bundle-min.js';
 const loadSdk = () => window.SpeechSDK ? Promise.resolve() : new Promise((ok, no) =>
-  document.head.append(Object.assign(document.createElement('script'), { src: SDK, onload: ok, onerror: () => no(new Error('台灣聲音載入失敗')) })));
+  document.head.append(Object.assign(document.createElement('script'), { src: SDK, integrity: 'sha384-YG0CfpDhvvBF6YvDNHgeAPtRBdnkEnbLtXyPhAfT+dB7uCoCZgcIruOnhmQhJQqv', crossOrigin: 'anonymous', onload: ok, onerror: () => no(new Error('台灣聲音載入失敗')) })));
 const esc = s => s.replace(/[<>&'"]/g, ch => `&#${ch.charCodeAt(0)};`);
-// ---------- 語氣：每句依內容調音調、語速，再加一點隨機起伏，聽起來才不像機器人 ----------
-const tone = s => {
-  let p = 1, r = 1;
-  if (/[?？]|嗎|呢|什麼|怎麼|對不對|好不好/.test(s)) p += .08;                                  // 問句：尾音上揚
-  if (/[!！]|哈哈|耶|哇|好棒|厲害/.test(s)) { p += .06; r += .08; }     // 開心、興奮：高一點、快一點
-  if (/[～~]/.test(s)) { p += .05; r -= .08; }                           // 撒嬌：高一點、拉長
-  if (/沒關係|辛苦|難過|抱抱|慢慢來|別急|…/.test(s)) { p -= .06; r -= .1; }   // 安慰：放軟、放慢
-  if (s.length < 6) r -= .05;                                            // 短句不要念太快
-  const j = () => 1 + (Math.random() - .5) * .06;                        // 每句 ±3% 小變化
-  return { p: p * j(), r: r * j() };
+// ---------- 語氣：照語音學研究調整每一句的音調、語速、音量 ----------
+// 國語問句是整句拉高（不是只有句尾）；用「嗎、呢」問的拉得比較少；陳述句講越久越低
+// 國語有聲調，情緒主要靠語速和音量表現，音調不能拉太多；撒嬌是高、軟、句尾拉長；難過是低、慢
+const tone = (s, i) => {
+  let p = 1, r = 1, v = 1;
+  const q = /[?？]|什麼|怎麼|對不對|好不好/.test(s) || /[嗎呢][\s。～~!！]*$/.test(s);
+  if (q) p += /[嗎呢吧][\s?？～~]*$/.test(s) ? .05 : .1;                 // 問句：整句拉高
+  else p *= 1 - .015 * Math.min(i, 4);                                   // 陳述句：一段話越講越低
+  if (/[!！]|哈哈|耶|哇|好棒|厲害|太好了/.test(s)) { p += .05; r += .07; }   // 開心：高一點、快一點
+  if (/[～~]/.test(s)) { p += .04; r -= .04; v = .9; }                   // 撒嬌：高、軟、慢一點
+  if (/沒關係|辛苦|難過|抱抱|慢慢來|別急|…/.test(s)) { p -= .06; r -= .12; v = .85; }   // 安慰：低、慢、輕
+  if (s.length < 6) r -= .06;                                            // 短句不要念太快
+  const j = () => 1 + (Math.random() - .5) * .04;                        // 每句 ±2% 小變化
+  return { p: p * j(), r: r * j(), v };
 };
+// 把 Gemini 的話湊成一句一句：有句號就念；太長就在逗號斷；完全沒標點超過 40 字也先念
+const splitter = (speak, onEnd) => { let text = ''; return {
+  add(s) {
+    text += s;
+    const m = text.match(/^[\s\S]*[。！？!?～~\n]/) || (text.length > 20 && text.match(/^[\s\S]*[，,、…]/)) || (text.length > 40 && [text]);
+    if (m) { speak(m[0]); text = text.slice(m[0].length); }
+  },
+  end() { speak(text); text = ''; onEnd(); },
+  clear() { text = ''; }
+}; };
 const pct = (base, m) => { const v = Math.round(((1 + parseFloat(base) / 100) * m - 1) * 100); return (v < 0 ? '' : '+') + v + '%'; };   // Azure 用百分比
 
 // ---------- 台灣聲音（免費）：用手機／電腦內建的國語（臺灣）語音念 ----------
@@ -145,24 +160,19 @@ async function makeLocal() {
   vs = S.getVoices().filter(x => /zh[-_]TW|臺灣|台灣|Taiwan/i.test(x.lang + x.name));
   const voice = vs.find(x => /HsiaoYu|HsiaoChen|曉/i.test(x.name)) || vs.find(x => /Natural|Online|Google/i.test(x.name)) || vs[0];   // 優先挑微軟的台灣自然女聲
   if (!voice) return null;
-  let text = '';
+  let n = 0;   // n：這段話的第幾句
   const speak = s => {
-    if (!s.trim()) return;
-    const t = tone(s), u = Object.assign(new SpeechSynthesisUtterance(s), { voice, lang: voice.lang, pitch: Math.min(2, 1.2 * t.p), rate: 1.05 * t.r });   // 基本音調高兩成，甜一點
+    if (!/[\p{L}\p{N}]/u.test(s)) return;   // 只有標點就不念
+    const t = tone(s, n++), u = Object.assign(new SpeechSynthesisUtterance(s), { voice, lang: voice.lang, pitch: Math.min(2, 1.15 * t.p), rate: 1.1 * t.r, volume: t.v });   // 音調高 15%（甜）、語速快 10%（聊天比朗讀快）
     u.onstart = () => show('talk', true);
     u.onend = () => { if (!S.speaking && !S.pending && live()) show('listen'); };
     S.speak(u);   // 瀏覽器自己會照順序念
   };
+  const sp = splitter(speak, () => n = 0);
   return {
-    name: voice.name,
-    add(s) {
-      text += s;
-      const m = text.match(/^[\s\S]*[。！？!?～~\n]/) || (text.length > 20 && text.match(/^[\s\S]*[，,、…]/));
-      if (m) { speak(m[0]); text = text.slice(m[0].length); }
-    },
-    end() { speak(text); text = ''; },
-    reset() { text = ''; S.cancel(); },   // 被打斷：立刻閉嘴
-    close() { text = ''; S.cancel(); }
+    name: voice.name, local: true, add: sp.add, end: sp.end,
+    reset() { sp.clear(); n = 0; S.cancel(); },   // 被打斷：立刻閉嘴
+    close() { sp.clear(); S.cancel(); }
   };
 }
 
@@ -171,25 +181,24 @@ async function makeTts(t, voice, onFail) {
   const S = window.SpeechSDK, conf = S.SpeechConfig.fromAuthorizationToken(t.token, t.region);
   conf.speechSynthesisOutputFormat = S.SpeechSynthesisOutputFormat.Raw24Khz16BitMonoPcm;
   const newSyn = () => new S.SpeechSynthesizer(conf, null);   // null：不自己播放，拿到聲音再接到通話的播放佇列
-  let syn = newSyn(), text = '', chain = Promise.resolve(), gen = 0, failed = false;
+  let syn = newSyn(), n = 0, chain = Promise.resolve(), gen = 0, failed = false;
   const timer = setInterval(() => api('tts').then(r => r && r.token && (conf.authorizationToken = syn.authorizationToken = r.token)).catch(() => {}), 4 * 6e4);   // 通行證 10 分鐘過期，每 4 分鐘換新
   const speak = s => {
-    if (!s.trim()) return;
-    const k = tone(s), g = gen, ssml = `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="zh-TW"><voice name="${voice}"><prosody pitch="${pct(t.pitch, k.p)}" rate="${pct(t.rate, k.r)}">${esc(s)}</prosody></voice></speak>`;
+    if (!/[\p{L}\p{N}]/u.test(s)) return;   // 只有標點就不念
+    const k = tone(s, n++), g = gen, m = s.match(/^([\s\S]*?)([\p{L}\p{N}][～~!！?？。…\s]*)$/u) || [, s, ''];   // 最後一個字另外拉長（真人句尾都會拉長，撒嬌、問句更明顯）
+    const pr = (txt, dp, dr) => txt ? `<prosody pitch="${pct(t.pitch, k.p * dp)}" rate="${pct(t.rate, k.r * dr)}" volume="${Math.round((k.v - 1) * 100)}%">${esc(txt)}</prosody>` : '';
+    const tail = /[～~]/.test(m[2]) ? [1.04, .7] : /[?？]/.test(m[2]) ? [1.04, .85] : [1, .9];
+    const ssml = `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="zh-TW"><voice name="${voice}">${pr(m[1], 1, 1)}${pr(m[2], ...tail)}</voice></speak>`;
     const p = new Promise((ok, no) => syn.speakSsmlAsync(ssml, r => r.audioData ? ok(r.audioData) : no(new Error(r.errorDetails || '念不出來')), no));
-    chain = chain.then(() => p).then(pcm => g === gen && live() && play(pcm)).catch(err => { console.warn('台灣聲音：', err); if (!failed) { failed = true; onFail(); } });   // 照順序念；失敗就改回原本的聲音
+    chain = chain.then(() => p).then(pcm => g === gen && live() && play(pcm)).catch(err => { if (g !== gen) return; console.warn('台灣聲音：', err); if (!failed) { failed = true; onFail(); } });   // 照順序念；失敗就改回原本的聲音（被打斷取消的不算）
   };
+  const sp = splitter(speak, () => n = 0);
   return {
-    add(s) {   // 湊滿一句就念；太長還沒句號就在逗號斷
-      text += s;
-      const m = text.match(/^[\s\S]*[。！？!?～~\n]/) || (text.length > 20 && text.match(/^[\s\S]*[，,、…]/));
-      if (m) { speak(m[0]); text = text.slice(m[0].length); }
-    },
-    end() { speak(text); text = ''; },
-    reset() { gen++; text = ''; chain = Promise.resolve(); try { syn.close(); } catch (_) {} syn = newSyn(); },   // 被打斷：丟掉還沒念的句子
+    add: sp.add, end: sp.end,
+    reset() { gen++; n = 0; sp.clear(); chain = Promise.resolve(); try { syn.close(); } catch (_) {} syn = newSyn(); },   // 被打斷：丟掉還沒念的句子
     close() { clearInterval(timer); try { syn.close(); } catch (_) {} }
   };
-}   // 被你打斷時立刻閉嘴
+}
 
 // ---------- 連線（單次連線約 10 分鐘，斷了就用同一張通行證「接續通話」） ----------
 function connect(id) {
@@ -210,13 +219,15 @@ function connect(id) {
     if (m.sessionResumptionUpdate?.resumable && m.sessionResumptionUpdate.newHandle) handle = m.sessionResumptionUpdate.newHandle;
     const sc = m.serverContent;
     if (sc) {
-      if (!tts) (sc.modelTurn?.parts || []).forEach(p => p.inlineData && play(unb64(p.inlineData.data), +((p.inlineData.mimeType || '').match(/rate=(\d+)/) || [, 24000])[1]));
-      if (sc.inputTranscription?.text) cur.me += sc.inputTranscription.text;
-      if (sc.outputTranscription?.text) { cur.mm += sc.outputTranscription.text; tts && tts.add(sc.outputTranscription.text); }
-      if (sc.interrupted) { stopPlaying(); flush(); show('listen'); }
-      if (sc.turnComplete) { tts && tts.end(); flush(); }
+      if (!tts && !hush) (sc.modelTurn?.parts || []).forEach(p => p.inlineData && play(unb64(p.inlineData.data), +((p.inlineData.mimeType || '').match(/rate=(\d+)/) || [, 24000])[1]));
+      if (sc.inputTranscription?.text) { cur.me += sc.inputTranscription.text; if (playing.length && !cur.mm) stopPlaying(); }   // 你開口時，上一段還沒念完的就停（這段已經開始回答就不停）
+      if (sc.outputTranscription?.text) { cur.mm += sc.outputTranscription.text; tts && !hush && tts.add(sc.outputTranscription.text); }
+      if (sc.interrupted) { hush = false; stopPlaying(); flush(); show('listen'); }
+      if (sc.turnComplete) { tts && !hush && tts.end(); hush = false; flush(); if (sock.bye) sock.close(); }
     }
-    if (m.goAway) sock.close();   // 伺服器說快到上限了：主動斷開，交給 onclose 接續
+    if (m.goAway && !sock.bye) {   // 伺服器說快到上限了：等這句講完（或時間快到）再斷開，交給 onclose 接續
+      sock.bye = true; setTimeout(() => sock.close(), Math.max(0, (parseFloat(m.goAway.timeLeft) || 0) * 1000 - 1000));
+    }
   };
   sock.onclose = e => {
     if (!alive(id) || sock !== ws) return;
@@ -227,7 +238,7 @@ function connect(id) {
 
 async function ready(id, sock) {
   retry = 0; sock.ready = true;
-  if (inCtx) return setStatus('通話中…直接說話就好');   // 接續通話：麥克風本來就開著
+  if (node) return setStatus('通話中…直接說話就好');   // 接續通話：麥克風本來就開著
   try { await startMic(id); } catch (err) { return alive(id) && hangup('麥克風打不開：' + err.message); }
   if (!alive(id)) return;
   setStatus('通話中…直接說話就好'); show('listen');
@@ -238,18 +249,18 @@ async function call() {
   const id = ++callId;
   window.speechSynthesis && speechSynthesis.speak(new SpeechSynthesisUtterance(''));   // 手機要在按下按鈕的當下先開口一次，之後才准念
   tts && tts.close(); tts = null; muted = false; $('mute').textContent = '🎙️'; $('mute').style.display = 'block'; $('voice').hidden = true;
-  handle = null; retry = 0; lines = []; cur = { me: '', mm: '' }; say();
+  handle = null; retry = 0; hush = false; lines = []; cur = { me: '', mm: '' }; say();
   $('call').classList.add('on'); setStatus('撥號中…'); show('idle');
-  outCtx = new AudioContext();          // 要在按鈕點擊時建立，瀏覽器才允許播放聲音
+  outCtx = new AudioContext(); inCtx = new AudioContext({ sampleRate: 16000 });   // 要在按鈕點擊時建立，手機瀏覽器才允許播放和收音
   // 先拿麥克風權限再撥號：權限視窗不會跟一分鐘的通行證時限搶時間
   try { mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } }); }
   catch (err) { return alive(id) && hangup(micHelp(err)); }
-  if (!alive(id)) return stopMic();
+  if (!alive(id)) return mic.getTracks().forEach(t => t.stop());
   setStatus('撥號中…');
   try {
     info = await api('call');
     if (!alive(id)) return;
-    if (info.error) throw new Error(info.error);
+    if (info.error) { if (/暗號/.test(info.error)) $('setup').hidden = false; throw new Error(info.error); }   // 暗號錯：重新顯示設定欄
     const v = $('voice').value, tv = v.startsWith('zh-TW-') ? v : v ? '' : info.tts && info.tts.voice;
     const note = s => $('log').textContent = s;
     if (tv && !info.tts) note('還沒設定 Azure，改用內建台灣語音');
@@ -276,30 +287,37 @@ async function hangup(why) {
   try { ws && ws.close(); } catch (_) {}
   stopMic(); stopPlaying(); tts && tts.close(); tts = null; outCtx && outCtx.close().catch(() => {});
   wl && wl.release().catch(() => {}); wl = null;
-  flush(); show(why ? 'error' : 'end');
-  // 逐字稿交給夢夢整理；存失敗就留在這台裝置，下次掛斷一起送
-  const all = JSON.parse(localStorage.getItem('pending') || '[]').concat(lines);
-  lines = [];
+  keep(); show(why ? 'error' : 'end');
+  // 逐字稿交給夢夢整理；存失敗就留在這台裝置，下次掛斷一起送（每批有代號，重送也不會重複記錄）
+  const all = pend(), pre = why ? why + '\n' : '';
   if (!all.length) return setStatus(why || '掛斷了');
-  localStorage.setItem('pending', JSON.stringify(all));
-  setStatus((why ? why + '\n' : '') + '夢夢整理這通電話中…');
+  if (sending) return setStatus(pre + '上一通還在整理中，這通先留在這台裝置');
+  sending = true; setStatus(pre + '夢夢整理這通電話中…');
   try {
-    const r = await api('transcript', { lines: all });
+    const r = await api('transcript', { batches: all });
     if (r.error) throw new Error(r.error);
-    localStorage.removeItem('pending');
-    setStatus((why ? why + '\n' : '') + (r.saved && r.saved.length ? r.saved.join('\n') : '已存進對話紀錄 🌙'));
+    localStorage.setItem('pending', JSON.stringify(pend().filter(b => !all.some(a => a.id === b.id))));
+    setStatus(pre + (r.saved && r.saved.length ? r.saved.join('\n') : '已存進對話紀錄 🌙'));
   } catch (err) {
-    setStatus((why ? why + '\n' : '') + '逐字稿暫時存不進去（' + err.message + '），先留在這台裝置，下次掛斷時一起存');
-  }
+    setStatus(pre + '逐字稿暫時存不進去（' + err.message + '），先留在這台裝置，下次掛斷時一起存');
+  } finally { sending = false; }
 }
 
-// 直接關掉頁面時，先把逐字稿留在這台裝置
-addEventListener('pagehide', () => {
-  if (!live()) return;
+// 還沒送出的逐字稿：[{ id, lines }]（舊版存的是一整串 lines，轉成一批）
+const pend = () => { const p = JSON.parse(localStorage.getItem('pending') || '[]'); return p.length && Array.isArray(p[0]) ? [{ id: 'old-' + JSON.stringify(p).length, lines: p }] : p; };
+const keep = () => {   // 把目前的逐字稿收成一批存在這台裝置
   flush();
-  localStorage.setItem('pending', JSON.stringify(JSON.parse(localStorage.getItem('pending') || '[]').concat(lines)));
+  if (lines.length) localStorage.setItem('pending', JSON.stringify(pend().concat({ id: Date.now() + '-' + Math.random().toString(36).slice(2, 8), lines })));
   lines = [];
+};
+// 切到別的 App 或關掉頁面時，先把逐字稿留在這台裝置；切回來時重新讓螢幕保持亮著
+addEventListener('pagehide', () => live() && keep());
+document.addEventListener('visibilitychange', async () => {
+  if (!live()) return;
+  if (document.hidden) { wl = null; return keep(); }   // 頁面藏起來時瀏覽器會自動放掉螢幕鎖
+  if (!wl && navigator.wakeLock) wl = await navigator.wakeLock.request('screen').catch(() => null);
 });
+face.onclick = () => { if (live()) { hush = true; stopPlaying(); } };   // 點夢夢的臉：這段話先不念了，等你說話
 
 $('call').onclick = () => live() ? hangup('') : call();
 $('mute').onclick = () => {
