@@ -29,7 +29,7 @@ h1 { margin: 0; font-size: 22px; } #status { color: #9d9bc4; min-height: 1.4em; 
 <div id="status">按下綠色按鈕打給夢夢</div>
 <div class="btns"><button id="mute" title="靜音">🎙️</button><button id="call" title="撥打／掛斷">📞</button></div>
 <select id="voice" title="夢夢的聲音">
-  <option value="">預設（台灣語音）</option><option value="local">台灣 內建語音（免費）</option><option value="zh-TW-HsiaoYuNeural">台灣 曉雨（Azure）</option><option value="zh-TW-HsiaoChenNeural">台灣 曉臻（Azure）</option><option value="Laomedeia">Laomedeia 活潑</option><option value="zh-cn-techagent-1">中文母語 23 歲（上海腔）</option><option value="Leda">Leda 年輕</option><option value="Aoede">Aoede 輕快</option><option value="Zephyr">Zephyr 明亮</option><option value="Autonoe">Autonoe 明亮</option><option value="Callirrhoe">Callirrhoe 隨和</option><option value="Sulafat">Sulafat 溫暖</option><option value="Kore">Kore 堅定</option><option value="Despina">Despina 柔順</option><option value="Erinome">Erinome 清晰</option><option value="Achernar">Achernar 輕柔</option><option value="Pulcherrima">Pulcherrima 直率</option><option value="Vindemiatrix">Vindemiatrix 溫柔</option><option value="Gacrux">Gacrux 成熟</option>
+  <option value="">預設（台灣語音）</option><option value="local">台灣 內建語音（免費）</option><option value="zh-TW-HsiaoYuNeural">台灣 曉雨（Azure）</option><option value="zh-TW-HsiaoChenNeural">台灣 曉臻（Azure）</option><option value="tw:Laomedeia">試驗：Gemini 原生＋台灣腔（有語氣）</option><option value="tw:Leda">試驗：Leda 原生＋台灣腔</option><option value="tw:Aoede">試驗：Aoede 原生＋台灣腔</option><option value="Laomedeia">Laomedeia 活潑</option><option value="zh-cn-techagent-1">中文母語 23 歲（上海腔）</option><option value="Leda">Leda 年輕</option><option value="Aoede">Aoede 輕快</option><option value="Zephyr">Zephyr 明亮</option><option value="Autonoe">Autonoe 明亮</option><option value="Callirrhoe">Callirrhoe 隨和</option><option value="Sulafat">Sulafat 溫暖</option><option value="Kore">Kore 堅定</option><option value="Despina">Despina 柔順</option><option value="Erinome">Erinome 清晰</option><option value="Achernar">Achernar 輕柔</option><option value="Pulcherrima">Pulcherrima 直率</option><option value="Vindemiatrix">Vindemiatrix 溫柔</option><option value="Gacrux">Gacrux 成熟</option>
 </select>
 <details id="tune"><summary>🎚️ 調整台灣語音</summary>
   <label>音高 <input id="tp" type="range" min="0.8" max="1.8" step="0.05"></label>
@@ -227,13 +227,15 @@ async function makeTts(t, voice, onFail) {
 }
 
 // ---------- 連線（單次連線約 10 分鐘，斷了就用同一張通行證「接續通話」） ----------
+const TW_ACCENT = '\n\n【口音，最重要】你是在台灣長大的女生，全程用台灣腔的國語講話：咬字輕、軟，不捲舌、不加兒化音，絕對不要北京腔或大陸腔。自然用台灣語氣詞（喔、啦、耶、齁、欸、蛤、嘛、唷）。語氣跟著內容起伏：開心就笑著講、撒嬌就放慢拉長、驚訝就音調往上。';
 function connect(id) {
   const sock = ws = new WebSocket('wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained?access_token=' + encodeURIComponent(info.token));
   sock.binaryType = 'arraybuffer';
+  const v = $('voice').value, tw = v.startsWith('tw:');   // tw:＝讓 Gemini 自己用原生聲音講，靠提示詞帶台灣腔和語氣
   sock.onopen = () => sock.send(JSON.stringify({ setup: {
     model: 'models/' + info.model,
-    generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: /^(zh-TW-|local)/.test($('voice').value) ? info.voice : $('voice').value || info.voice } }, ...(info.lang ? { languageCode: info.lang } : {}) } },
-    systemInstruction: { parts: [{ text: info.prompt }] },
+    generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: tw ? v.slice(3) : /^(zh-TW-|local)/.test(v) ? info.voice : v || info.voice } }, ...(info.lang && !tw ? { languageCode: info.lang } : {}) } },
+    systemInstruction: { parts: [{ text: info.prompt + (tw ? TW_ACCENT : '') }] },
     inputAudioTranscription: {}, outputAudioTranscription: {},
     contextWindowCompression: { slidingWindow: {} },
     sessionResumption: handle ? { handle } : {}
