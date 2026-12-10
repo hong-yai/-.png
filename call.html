@@ -143,6 +143,11 @@ const SDK = 'https://cdn.jsdelivr.net/npm/microsoft-cognitiveservices-speech-sdk
 const loadSdk = () => window.SpeechSDK ? Promise.resolve() : new Promise((ok, no) =>
   document.head.append(Object.assign(document.createElement('script'), { src: SDK, integrity: 'sha384-YG0CfpDhvvBF6YvDNHgeAPtRBdnkEnbLtXyPhAfT+dB7uCoCZgcIruOnhmQhJQqv', crossOrigin: 'anonymous', onload: ok, onerror: () => no(new Error('台灣聲音載入失敗')) })));
 const esc = s => s.replace(/[<>&'"]/g, ch => `&#${ch.charCodeAt(0)};`);
+// ---------- 念之前把難念的字改成好念的（語音引擎常把英文縮寫念錯）；只影響聲音，逐字稿照原樣 ----------
+const SAY = [[/\bLINE\b/gi, '賴'], [/\bAI\b/g, 'A I'], [/\bPDF\b/gi, 'P D F'], [/\bGitHub\b/gi, 'Git Hub'], [/\bGoogle\b/gi, '咕狗'],
+  [/\bOK\b/gi, 'OK'], [/https?:\/\/\S+/g, '那個連結'], [/([0-9]{1,2}):([0-9]{2})/g, '$1點$2分'], [/[~～]+/g, '～'], [/[!！]{2,}/g, '！'], [/[?？]{2,}/g, '？']];
+const speakable = s => SAY.reduce((t, [a, b]) => t.replace(a, b), s);
+
 // ---------- 語氣：照語音學研究調整每一句的音調、語速、音量 ----------
 // 國語問句是整句拉高（不是只有句尾）；用「嗎、呢」問的拉得比較少；陳述句講越久越低
 // 國語有聲調，情緒主要靠語速和音量表現，音調不能拉太多；撒嬌是高、軟、句尾拉長；難過是低、慢
@@ -182,6 +187,7 @@ async function makeLocal() {
   let n = 0;   // n：這段話的第幾句
   const speak = s => {
     if (!/[\p{L}\p{N}]/u.test(s)) return;   // 只有標點就不念
+    s = speakable(s);
     const t = tone(s, n++), u = Object.assign(new SpeechSynthesisUtterance(s), { voice, lang: voice.lang, pitch: Math.min(2, tune.p * t.p), rate: tune.r * t.r, volume: Math.min(1, tune.v * t.v) });   // 基本值是你在「調整台灣語音」設定的
     u.onstart = () => show('talk', true);
     u.onend = () => { if (!S.speaking && !S.pending && live()) show('listen'); };
@@ -204,6 +210,7 @@ async function makeTts(t, voice, onFail) {
   const timer = setInterval(() => api('tts').then(r => r && r.token && (conf.authorizationToken = syn.authorizationToken = r.token)).catch(() => {}), 4 * 6e4);   // 通行證 10 分鐘過期，每 4 分鐘換新
   const speak = s => {
     if (!/[\p{L}\p{N}]/u.test(s)) return;   // 只有標點就不念
+    s = speakable(s);
     const k = tone(s, n++), g = gen, m = s.match(/^([\s\S]*?)([\p{L}\p{N}][～~!！?？。…\s]*)$/u) || [, s, ''];   // 最後一個字另外拉長（真人句尾都會拉長，撒嬌、問句更明顯）
     const pr = (txt, dp, dr) => txt ? `<prosody pitch="${pct(t.pitch, k.p * dp)}" rate="${pct(t.rate, k.r * dr)}" volume="${Math.round((k.v - 1) * 100)}%">${esc(txt)}</prosody>` : '';
     const tail = /[～~]/.test(m[2]) ? [1.04, .7] : /[?？]/.test(m[2]) ? [1.04, .85] : [1, .9];
