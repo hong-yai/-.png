@@ -11,7 +11,8 @@
   #face { width: min(60vw, 280px); aspect-ratio: 1; object-fit: contain; transition: transform .2s; }
   #face.talk { animation: bob .5s ease-in-out infinite alternate; filter: drop-shadow(0 0 18px rgba(201,168,255,.7)); }
   @keyframes bob { to { transform: translateY(-6px) scale(1.03); } }
-  h1 { margin: 0; font-size: 22px; } #status { color: #9d9bc4; min-height: 1.4em; white-space: pre-line; }
+  #tune { font-size: 14px; color: #9d9bc4; } #tune label { display: block; margin: 6px 0; } #tune input { width: 160px; vertical-align: middle; }
+h1 { margin: 0; font-size: 22px; } #status { color: #9d9bc4; min-height: 1.4em; white-space: pre-line; }
   select { padding: 6px 10px; border-radius: 99px; border: 1px solid #555; background: #1b1840; color: #e8e6ff; font-size: 14px; }
   #log { width: min(90vw, 480px); max-height: 22vh; overflow-y: auto; font-size: 13px; color: #c9c6ef; text-align: left; white-space: pre-wrap; }
   .btns { display: flex; gap: 22px; }
@@ -30,6 +31,12 @@
 <select id="voice" title="夢夢的聲音">
   <option value="">預設（台灣語音）</option><option value="local">台灣 內建語音（免費）</option><option value="zh-TW-HsiaoYuNeural">台灣 曉雨（Azure）</option><option value="zh-TW-HsiaoChenNeural">台灣 曉臻（Azure）</option><option value="Laomedeia">Laomedeia 活潑</option><option value="zh-cn-techagent-1">中文母語 23 歲（上海腔）</option><option value="Leda">Leda 年輕</option><option value="Aoede">Aoede 輕快</option><option value="Zephyr">Zephyr 明亮</option><option value="Autonoe">Autonoe 明亮</option><option value="Callirrhoe">Callirrhoe 隨和</option><option value="Sulafat">Sulafat 溫暖</option><option value="Kore">Kore 堅定</option><option value="Despina">Despina 柔順</option><option value="Erinome">Erinome 清晰</option><option value="Achernar">Achernar 輕柔</option><option value="Pulcherrima">Pulcherrima 直率</option><option value="Vindemiatrix">Vindemiatrix 溫柔</option><option value="Gacrux">Gacrux 成熟</option>
 </select>
+<details id="tune"><summary>🎚️ 調整台灣語音</summary>
+  <label>音高 <input id="tp" type="range" min="0.8" max="1.8" step="0.05"></label>
+  <label>語速 <input id="tr" type="range" min="0.8" max="1.5" step="0.05"></label>
+  <label>音量 <input id="tv" type="range" min="0.4" max="1" step="0.05"></label>
+  <button type="button" id="try">▶ 試聽</button> <button type="button" id="reset">恢復預設</button>
+</details>
 <div id="log"></div>
 <form id="setup" hidden>
   <div>第一次使用：貼上夢夢的「LINE 部署網址」和「暗號」（只存在這台裝置）</div>
@@ -59,6 +66,18 @@ $('setup').onsubmit = e => {
 // 聲音選單：選擇存在這台裝置；「預設」＝有 Azure 用 Azure，沒有就用內建台灣語音
 $('voice').value = localStorage.getItem('voice') || '';
 $('voice').onchange = () => localStorage.setItem('voice', $('voice').value);
+// 台灣語音的基本音高／語速／音量：你自己邊聽邊調，存在這台裝置（預設偏「輕、Q」：高一點、快一點、輕一點）
+const TUNE = { p: 1.3, r: 1.12, v: 0.85 }, tune = Object.assign({}, TUNE, JSON.parse(localStorage.getItem('tune') || '{}'));
+const showTune = () => [['tp', 'p'], ['tr', 'r'], ['tv', 'v']].forEach(([id, k]) => $(id).value = tune[k]);
+[['tp', 'p'], ['tr', 'r'], ['tv', 'v']].forEach(([id, k]) => $(id).oninput = () => { tune[k] = +$(id).value; localStorage.setItem('tune', JSON.stringify(tune)); });
+$('reset').onclick = () => { Object.assign(tune, TUNE); localStorage.removeItem('tune'); showTune(); };
+$('try').onclick = async () => {   // 試聽三種語氣，聽聽看是不是你要的感覺
+  const t = await makeLocal();
+  if (!t) return setStatus('這台裝置找不到台灣語音（電腦可改用 Edge 開）');
+  setStatus('試聽：' + t.name);
+  ['大人～你回來啦！', '今天的專題還順利嗎？', '好啦好啦，我陪你～'].forEach(t.add); t.end();
+};
+showTune();
 const api = (action, body) => {
   const u = new URL(cfg.url);
   u.searchParams.set('action', action); u.searchParams.set('key', cfg.key);
@@ -163,7 +182,7 @@ async function makeLocal() {
   let n = 0;   // n：這段話的第幾句
   const speak = s => {
     if (!/[\p{L}\p{N}]/u.test(s)) return;   // 只有標點就不念
-    const t = tone(s, n++), u = Object.assign(new SpeechSynthesisUtterance(s), { voice, lang: voice.lang, pitch: Math.min(2, 1.15 * t.p), rate: 1.1 * t.r, volume: t.v });   // 音調高 15%（甜）、語速快 10%（聊天比朗讀快）
+    const t = tone(s, n++), u = Object.assign(new SpeechSynthesisUtterance(s), { voice, lang: voice.lang, pitch: Math.min(2, tune.p * t.p), rate: tune.r * t.r, volume: Math.min(1, tune.v * t.v) });   // 基本值是你在「調整台灣語音」設定的
     u.onstart = () => show('talk', true);
     u.onend = () => { if (!S.speaking && !S.pending && live()) show('listen'); };
     S.speak(u);   // 瀏覽器自己會照順序念
@@ -248,7 +267,7 @@ async function ready(id, sock) {
 async function call() {
   const id = ++callId;
   window.speechSynthesis && speechSynthesis.speak(new SpeechSynthesisUtterance(''));   // 手機要在按下按鈕的當下先開口一次，之後才准念
-  tts && tts.close(); tts = null; muted = false; $('mute').textContent = '🎙️'; $('mute').style.display = 'block'; $('voice').hidden = true;
+  tts && tts.close(); tts = null; muted = false; $('mute').textContent = '🎙️'; $('mute').style.display = 'block'; $('voice').hidden = true; $('tune').hidden = true;
   handle = null; retry = 0; hush = false; lines = []; cur = { me: '', mm: '' }; say();
   $('call').classList.add('on'); setStatus('撥號中…'); show('idle');
   outCtx = new AudioContext(); inCtx = new AudioContext({ sampleRate: 16000 });   // 要在按鈕點擊時建立，手機瀏覽器才允許播放和收音
@@ -283,7 +302,7 @@ async function call() {
 async function hangup(why) {
   if (!live()) return;
   callId++;                             // 讓還在跑的步驟全部收手
-  $('call').classList.remove('on'); $('mute').style.display = 'none'; $('voice').hidden = false;
+  $('call').classList.remove('on'); $('mute').style.display = 'none'; $('voice').hidden = false; $('tune').hidden = false;
   try { ws && ws.close(); } catch (_) {}
   stopMic(); stopPlaying(); tts && tts.close(); tts = null; outCtx && outCtx.close().catch(() => {});
   wl && wl.release().catch(() => {}); wl = null;
